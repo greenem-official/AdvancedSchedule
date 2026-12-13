@@ -1,49 +1,85 @@
 import 'package:flutter7/models/lesson.dart';
 
 class ScheduleCache {
-  final String groupId;
   final DateTime lastUpdated;
-  final DateTime start;
-  final DateTime end;
+
+  /// Уроки по дням. Ключ — YYYY-MM-DD.
+  /// День с пустым списком тоже хранится: это значит, что день уже загружали,
+  /// и занятий в нём нет.
   final Map<String, List<Lesson>> days;
 
+  /// Когда каждый день реально был получен с API.
+  /// Нужен, чтобы обновлять только устаревшие дни, а не весь кеш.
+  final Map<String, DateTime> fetchedAt;
+
   ScheduleCache({
-    required this.groupId,
     required this.lastUpdated,
-    required this.start,
-    required this.end,
     required this.days,
-  });
+    Map<String, DateTime>? fetchedAt,
+  }) : fetchedAt = fetchedAt ?? {};
 
   Map<String, dynamic> toJson() => {
     'meta': {
-      'groupId': groupId,
       'lastUpdated': lastUpdated.toIso8601String(),
-      'range': {
-        'start': start.toIso8601String().substring(0, 10),
-        'end': end.toIso8601String().substring(0, 10),
-      }
+      'fetchedAt': fetchedAt.map(
+        (key, value) => MapEntry(key, value.toIso8601String()),
+      ),
     },
-    'days': days.map((k, v) =>
-        MapEntry(k, v.map((e) => e.toJson()).toList())),
+    'days': days.map(
+      (key, value) =>
+          MapEntry(key, value.map((lesson) => lesson.toJson()).toList()),
+    ),
   };
 
   factory ScheduleCache.fromJson(Map<String, dynamic> json) {
-    final days = <String, List<Lesson>>{};
-    final rawDays = json['days'] as Map<String, dynamic>;
+    final meta = json['meta'] is Map<String, dynamic>
+        ? json['meta'] as Map<String, dynamic>
+        : <String, dynamic>{};
 
-    for (final entry in rawDays.entries) {
-      days[entry.key] = (entry.value as List)
-          .map((e) => Lesson.fromJson(e))
-          .toList();
+    final lastUpdated =
+        DateTime.tryParse(meta['lastUpdated']?.toString() ?? '') ??
+        DateTime.fromMillisecondsSinceEpoch(0);
+
+    final days = <String, List<Lesson>>{};
+    final rawDays = json['days'];
+
+    if (rawDays is Map<String, dynamic>) {
+      for (final entry in rawDays.entries) {
+        final rawList = entry.value;
+        if (rawList is! List) continue;
+
+        final parsed = <Lesson>[];
+        for (final item in rawList) {
+          if (item is Map) {
+            parsed.add(Lesson.fromJson(Map<String, dynamic>.from(item)));
+          }
+        }
+        days[entry.key] = parsed;
+      }
+    }
+
+    final fetchedAt = <String, DateTime>{};
+    final rawFetchedAt = meta['fetchedAt'];
+
+    if (rawFetchedAt is Map<String, dynamic>) {
+      for (final entry in rawFetchedAt.entries) {
+        final parsed = DateTime.tryParse(entry.value?.toString() ?? '');
+        if (parsed != null) {
+          fetchedAt[entry.key] = parsed;
+        }
+      }
+    }
+
+    // Старый формат: время загрузки хранилось только одно на весь кеш.
+    // Считаем, что все дни из него загружены тогда же.
+    for (final key in days.keys) {
+      fetchedAt.putIfAbsent(key, () => lastUpdated);
     }
 
     return ScheduleCache(
-      groupId: json['meta']['groupId'],
-      lastUpdated: DateTime.parse(json['meta']['lastUpdated']),
-      start: DateTime.parse(json['meta']['range']['start']),
-      end: DateTime.parse(json['meta']['range']['end']),
+      lastUpdated: lastUpdated,
       days: days,
+      fetchedAt: fetchedAt,
     );
   }
 }

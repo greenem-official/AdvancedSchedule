@@ -1,7 +1,7 @@
 // file_cache.dart
 import 'dart:async';
-import 'dart:io';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter7/models/cache.dart';
 import 'package:path_provider/path_provider.dart';
@@ -10,44 +10,48 @@ class ScheduleStorage {
   // мьютекс для каждого файла
   final Map<String, Future<void>> _locks = {};
 
-  Future<File> _file(String groupId) async {
+  Future<File> _file(String cacheKey) async {
     final dir = await getApplicationDocumentsDirectory();
     final folder = Directory('${dir.path}/AdvancedSchedule');
     if (!await folder.exists()) {
       await folder.create(recursive: true);
     }
-    return File('${folder.path}/schedule_group_$groupId.json');
+    // Для групп имя остаётся прежним: schedule_group_<id>.json,
+    // поэтому старый кеш продолжает читаться.
+    return File('${folder.path}/schedule_$cacheKey.json');
   }
 
   /// Блокирует доступ к файлу на время операции
-  Future<T> _withLock<T>(String groupId, Future<T> Function() action) async {
+  Future<T> _withLock<T>(String cacheKey, Future<T> Function() action) async {
     // Ждём пока предыдущая операция с этим файлом завершится
-    while (_locks.containsKey(groupId)) {
-      await _locks[groupId];
+    while (_locks.containsKey(cacheKey)) {
+      await _locks[cacheKey];
     }
 
     final completer = Completer<void>();
-    _locks[groupId] = completer.future;
+    _locks[cacheKey] = completer.future;
 
     try {
       return await action();
     } finally {
       completer.complete();
-      _locks.remove(groupId);
+      _locks.remove(cacheKey);
     }
   }
 
-  Future<ScheduleCache?> load(String groupId) async {
-    return _withLock(groupId, () async {
+  Future<ScheduleCache?> load(String cacheKey) async {
+    return _withLock(cacheKey, () async {
       try {
-        final file = await _file(groupId);
+        final file = await _file(cacheKey);
         if (!await file.exists()) return null;
 
         final jsonStr = await file.readAsString();
 
         if (jsonStr.trim().isEmpty) {
-          debugPrint("⚠️ Empty cache for $groupId, deleting...");
-          try { await file.delete(); } catch (_) {}
+          debugPrint("⚠️ Empty cache for $cacheKey, deleting...");
+          try {
+            await file.delete();
+          } catch (_) {}
           return null;
         }
 
@@ -55,28 +59,32 @@ class ScheduleStorage {
           final decoded = jsonDecode(jsonStr);
 
           if (decoded is! Map<String, dynamic>) {
-            debugPrint("⚠️ Invalid cache format for $groupId");
-            try { await file.delete(); } catch (_) {}
+            debugPrint("⚠️ Invalid cache format for $cacheKey");
+            try {
+              await file.delete();
+            } catch (_) {}
             return null;
           }
 
           return ScheduleCache.fromJson(decoded);
         } on FormatException catch (e) {
-          debugPrint("⚠️ Corrupted cache for $groupId: $e");
-          try { await file.delete(); } catch (_) {}
+          debugPrint("⚠️ Corrupted cache for $cacheKey: $e");
+          try {
+            await file.delete();
+          } catch (_) {}
           return null;
         }
       } catch (e) {
-        debugPrint("⚠️ Error loading cache for $groupId: $e");
+        debugPrint("⚠️ Error loading cache for $cacheKey: $e");
         return null;
       }
     });
   }
 
-  Future<void> save(ScheduleCache cache) async {
-    return _withLock(cache.groupId, () async {
+  Future<void> save(String cacheKey, ScheduleCache cache) async {
+    return _withLock(cacheKey, () async {
       try {
-        final file = await _file(cache.groupId);
+        final file = await _file(cacheKey);
         final jsonStr = jsonEncode(cache.toJson());
 
         // пишем напрямую, с flush

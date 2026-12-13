@@ -1,11 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter7/api/api_client.dart';
+import 'package:flutter7/data/blacklist/categories.dart';
 import 'package:flutter7/data/blacklist/category_engine.dart';
 import 'package:flutter7/data/blacklist/category_repository.dart';
-import 'package:flutter7/data/blacklist/categories.dart';
 import 'package:flutter7/data/constants.dart';
 import 'package:flutter7/data/repository.dart';
-import 'package:flutter7/data/smart_cache_manager.dart';
 import 'package:flutter7/ui/lesson_details_page.dart';
 import '../models/lesson.dart';
 
@@ -31,218 +32,405 @@ class SchedulePageContent extends StatefulWidget {
   State<SchedulePageContent> createState() => _SchedulePageContentState();
 }
 
-
-class _SchedulePageContentState extends State<SchedulePageContent> {
+class _SchedulePageContentState extends State<SchedulePageContent>
+    with WidgetsBindingObserver {
   final categoryEngine = CategoryEngine();
-  late final SmartCacheManager cacheManager;
 
   String get groupId => widget.groupId;
-  DateTime selectedDate = DateTime.now();
+
+  DateTime selectedDate = dateOnly(DateTime.now());
 
   bool loading = false;
   String? error;
-  List<Lesson> lessons = [];
 
-  DateTime get weekStart => selectedDate.subtract(Duration(days: selectedDate.weekday - 1));
-  List<DateTime> get weekDays => List.generate(7, (i) => weekStart.add(Duration(days: i)));
+  List<Lesson> lessons = const <Lesson>[];
+  List<Lesson> filteredLessons = const <Lesson>[];
 
-  Map<String, int> lessonsCountByDay = {}; // кеш количества занятий по дням
-  Set<String> loadedDays = {}; // дни, которые уже загружались
-  Set<String> loadingDays = {}; // дни, которые сейчас загружаются
+  DateTime get weekStart => weekStartOf(selectedDate);
+
+  List<DateTime> get weekDays => List.generate(7, (i) => addDays(weekStart, i));
+
+  /// Счётчики для точек в верхней полоске дней.
+  final Map<String, int> lessonsCountByDay = {};
+  final Map<String, int> filteredLessonsCountByDay = {};
+
+  /// Дни, данные которых уже есть в памяти.
+  final Set<String> loadedDays = {};
+
+  /// Дни, которые загружаются прямо сейчас (только foreground).
+  final Set<String> loadingDays = {};
+
+  /// Сырые и отфильтрованные уроки по дням, чтобы не ходить на диск/API
+  /// при переключении дней и тоггле блэклиста.
+  final Map<String, List<Lesson>> _dayLessons = {};
+  final Map<String, List<Lesson>> _filteredDayLessons = {};
+  final Map<String, DateTime> _dayFetchedAt = {};
+
+  Category? _blacklistCategory;
 
   bool showBlacklisted = false;
   bool fabOpen = false;
 
+  StreamSubscription<ScheduleUpdate>? _updatesSub;
+  Timer? _refreshTimer;
+  bool _isResumed = true;
+
+  /// Защита от поздних ответов: ответ применяется к экрану,
+  /// только если пользователь всё ещё смотрит ту же неделю/день.
+  int _viewGeneration = 0;
+
   @override
   void initState() {
     super.initState();
-    cacheManager = SmartCacheManager(repo: widget.repo);
+    WidgetsBinding.instance.addObserver(this);
+    _updatesSub = widget.repo.updates.listen(_onScheduleUpdate);
 
-    loadDay(selectedDate);
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _preloadWeekDays(selectedDate, showIndicators: false);
+    // Если приложение остаётся открытым дольше TTL, обновляем данные сами.
+    // Сама проверка дешёвая: сеть дёргается только для реально устаревших дней.
+    _refreshTimer = Timer.periodic(const Duration(minutes: 15), (_) {
+      if (!_isResumed || !mounted) return;
+      _refreshAroundView();
     });
+
+    _loadWeekView();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _isResumed = state == AppLifecycleState.resumed;
+
+    if (state == AppLifecycleState.resumed) {
+      _refreshAroundView();
+    }
+  }
+
+  /// Не блокирует UI и не меняет выбранный день. Если данные свежие,
+  /// репозиторий просто ничего не запросит.
+  void _refreshAroundView() {
+    unawaited(
+      widget.repo.ensureAround(
+        id: groupId,
+        type: widget.scheduleType,
+        date: selectedDate,
+      ),
+    );
   }
 
   @override
   void didUpdateWidget(SchedulePageContent oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.groupId != widget.groupId) {
-      loadDay(selectedDate);
+
+    if (oldWidget.groupId != widget.groupId ||
+        oldWidget.scheduleType != widget.scheduleType) {
+      _viewGeneration++;
+
+      _dayLessons.clear();
+      _filteredDayLessons.clear();
+      _dayFetchedAt.clear();
+      lessonsCountByDay.clear();
+      filteredLessonsCountByDay.clear();
+      loadedDays.clear();
+      loadingDays.clear();
+
+      lessons = const <Lesson>[];
+      filteredLessons = const <Lesson>[];
+      error = null;
+      loading = false;
+
+      _loadWeekView();
     }
   }
 
-  // Future<void> loadBlacklist() async {
-  //   blacklistRules = await blacklistRepo.getAll();
-  //   setState(() {}); // чтобы перерисовать карточки с кнопками
-  // }
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _refreshTimer?.cancel();
+    _updatesSub?.cancel();
+    super.dispose();
+  }
 
-  Future<void> refreshWeek() async {
-    if (loading) return;
+  // ==================== Загрузка ====================
 
-    setState(() {
-      loading = true;
-      error = null;
-    });
+  bool _isCurrentView(int generation, String id, ScheduleType type) {
+    return mounted &&
+        generation == _viewGeneration &&
+        id == widget.groupId &&
+        type == widget.scheduleType;
+  }
+
+  void _onScheduleUpdate(ScheduleUpdate update) {
+    if (!mounted) return;
+    if (update.id != groupId || update.type != widget.scheduleType) return;
+
+    unawaited(_applyDays(update.days, fetchedAt: update.fetchedAt));
+  }
+
+  /// Показывает кеш недели сразу, затем догружает выбранный день.
+  Future<void> _loadWeekView() async {
+    final generation = ++_viewGeneration;
+    final id = groupId;
+    final type = widget.scheduleType;
+    final start = weekStartOf(selectedDate);
+    final end = addDays(start, 6);
 
     try {
-      await widget.repo.getDay(
-        id: groupId,
-        date: selectedDate,
-        refresh: true,
-        type: widget.scheduleType,
+      final snapshots = await widget.repo.readDays(
+        id: id,
+        type: type,
+        start: start,
+        end: end,
       );
 
-      // Очищаем кеш счётчиков для этой недели
-      final ws = weekStart;
-      for (int i = 0; i < 7; i++) {
-        final day = ws.add(Duration(days: i));
-        final dayKey = day.toIso8601String().substring(0, 10);
-        loadedDays.remove(dayKey);
-        lessonsCountByDay.remove(dayKey);
+      if (!_isCurrentView(generation, id, type)) return;
+
+      final cachedDays = <String, List<Lesson>>{
+        for (final entry in snapshots.entries)
+          if (entry.value.isLoaded) entry.key: entry.value.lessons,
+      };
+      final cachedAt = <String, DateTime>{
+        for (final entry in snapshots.entries)
+          if (entry.value.fetchedAt != null) entry.key: entry.value.fetchedAt!,
+      };
+
+      if (cachedDays.isNotEmpty) {
+        await _applyDays(cachedDays, fetchedAt: cachedAt);
+        if (!_isCurrentView(generation, id, type)) return;
       }
-
-      await loadDay(selectedDate);
-
-      // Показываем индикаторы при ручном обновлении
-      await _preloadWeekDays(selectedDate, showIndicators: true);
-
-    } catch (e, stack) {
-      debugPrint("Ошибка обновления недели: $e\n$stack");
-      setState(() => error = e.toString());
-    } finally {
-      setState(() => loading = false);
+    } catch (e) {
+      debugPrint("Cache read failed: $e");
     }
+
+    await _loadSelectedDay(generation: generation);
   }
 
-  Future<void> loadDay(DateTime day) async {
-    if (loading) return;
+  Future<void> _loadSelectedDay({required int generation}) async {
+    final id = groupId;
+    final type = widget.scheduleType;
+    final day = dateOnly(selectedDate);
+    final key = keyOf(day);
+    final hasCached = _dayLessons.containsKey(key);
 
     setState(() {
-      loading = true;
       error = null;
+      loading = !hasCached;
+
+      if (hasCached) {
+        lessons = _dayLessons[key] ?? const <Lesson>[];
+        filteredLessons = _filteredDayLessons[key] ?? const <Lesson>[];
+        loadingDays.remove(key);
+      } else {
+        lessons = const <Lesson>[];
+        filteredLessons = const <Lesson>[];
+        loadingDays.add(key);
+      }
     });
 
     try {
-      await cacheManager.preloadIfNeeded(
-        id: groupId,
-        center: day,
-        halfRange: 3,
-        type: widget.scheduleType,
-      );
-
-      final data = await widget.repo.getDay(
-        id: groupId,
+      final snapshot = await widget.repo.getDay(
+        id: id,
         date: day,
         refresh: false,
-        type: widget.scheduleType,
+        type: type,
       );
 
-      if (!mounted) return;
+      if (!_isCurrentView(generation, id, type)) return;
 
-      final dayKey = day.toIso8601String().substring(0, 10);
-      final filteredData = await _filterLessons(data);
+      await _applyDays(
+        {key: snapshot.lessons},
+        fetchedAt: snapshot.fetchedAt == null
+            ? null
+            : {key: snapshot.fetchedAt!},
+      );
+
+      if (!_isCurrentView(generation, id, type)) return;
 
       setState(() {
-        lessons = data;
-        filteredLessons = filteredData;
-        selectedDate = day;
-        loadedDays.add(dayKey);
-
-        if (data.isNotEmpty) {
-          lessonsCountByDay[dayKey] = data.length;
-        } else {
-          lessonsCountByDay.remove(dayKey);
-        }
-
-        if (filteredData.isNotEmpty) {
-          filteredLessonsCountByDay[dayKey] = filteredData.length;
-        } else {
-          filteredLessonsCountByDay.remove(dayKey);
-        }
+        loading = false;
+        loadingDays.remove(key);
       });
-
     } catch (e) {
       if (!mounted) return;
+
+      final isCurrent = _isCurrentView(generation, id, type);
+
+      setState(() {
+        // Индикатор дня убираем в любом случае, даже если пользователь
+        // уже ушёл на другой день — иначе он может зависнуть навсегда.
+        loadingDays.remove(key);
+
+        if (isCurrent) {
+          loading = false;
+          error = e.toString();
+        }
+      });
+    }
+  }
+
+  /// Централизованно применяет полученные дни.
+  ///
+  /// Верхняя полоска обновляется всегда, а видимый список — только если
+  /// среди обновлённых дней есть текущий отображаемый день.
+  Future<void> _applyDays(
+    Map<String, List<Lesson>> days, {
+    Map<String, DateTime>? fetchedAt,
+  }) async {
+    if (days.isEmpty || !mounted) return;
+
+    final id = groupId;
+    final type = widget.scheduleType;
+
+    // Не даём старому ответу затереть более свежие данные того же дня.
+    final applicableDays = <String, List<Lesson>>{};
+    for (final entry in days.entries) {
+      final incoming = fetchedAt?[entry.key];
+      final known = _dayFetchedAt[entry.key];
+
+      if (incoming != null && known != null && incoming.isBefore(known)) {
+        continue;
+      }
+      applicableDays[entry.key] = entry.value;
+    }
+
+    if (applicableDays.isEmpty) return;
+
+    await _ensureBlacklistCategory();
+
+    if (!mounted || id != widget.groupId || type != widget.scheduleType) {
+      return;
+    }
+
+    final filteredByDay = <String, List<Lesson>>{
+      for (final entry in applicableDays.entries)
+        entry.key: _filterLessons(entry.value),
+    };
+
+    final selectedKey = keyOf(selectedDate);
+
+    setState(() {
+      for (final entry in applicableDays.entries) {
+        final key = entry.key;
+        final dayLessons = entry.value;
+        final filtered = filteredByDay[key] ?? const <Lesson>[];
+
+        final known = fetchedAt?[key];
+        if (known != null) {
+          _dayFetchedAt[key] = known;
+        }
+
+        _dayLessons[key] = dayLessons;
+        _filteredDayLessons[key] = filtered;
+        loadedDays.add(key);
+        loadingDays.remove(key);
+
+        if (dayLessons.isEmpty) {
+          lessonsCountByDay.remove(key);
+        } else {
+          lessonsCountByDay[key] = dayLessons.length;
+        }
+
+        if (filtered.isEmpty) {
+          filteredLessonsCountByDay.remove(key);
+        } else {
+          filteredLessonsCountByDay[key] = filtered.length;
+        }
+      }
+
+      final selected = applicableDays[selectedKey];
+      if (selected != null) {
+        lessons = selected;
+        filteredLessons = filteredByDay[selectedKey] ?? const <Lesson>[];
+        loading = false;
+        loadingDays.remove(selectedKey);
+      }
+    });
+  }
+
+  /// Ручное обновление видимой недели. Один запрос, без изменения выбора.
+  Future<void> refreshWeek() async {
+    final generation = ++_viewGeneration;
+    final id = groupId;
+    final type = widget.scheduleType;
+    final day = selectedDate;
+
+    setState(() {
+      loading = true;
+      error = null;
+    });
+
+    try {
+      await widget.repo.refreshWeek(id: id, date: day, type: type);
+
+      if (!_isCurrentView(generation, id, type)) return;
+
+      // Обновляем и видимый день, даже если стрим ещё не успел прийти.
+      final snapshot = await widget.repo.getDay(
+        id: id,
+        date: day,
+        refresh: false,
+        type: type,
+      );
+
+      if (!_isCurrentView(generation, id, type)) return;
+
+      await _applyDays(
+        {keyOf(day): snapshot.lessons},
+        fetchedAt: snapshot.fetchedAt == null
+            ? null
+            : {keyOf(day): snapshot.fetchedAt!},
+      );
+    } catch (e) {
+      if (!_isCurrentView(generation, id, type)) return;
       setState(() => error = e.toString());
     } finally {
-      if (!mounted) return;
-      setState(() => loading = false);
+      if (_isCurrentView(generation, id, type)) {
+        setState(() => loading = false);
+      }
+    }
+  }
+
+  // ==================== Навигация ====================
+
+  void _selectDay(DateTime day) {
+    final newDay = dateOnly(day);
+    final weekChanged = !isSameWeek(newDay, selectedDate);
+
+    setState(() {
+      selectedDate = newDay;
+      error = null;
+      _applyImmediateDay(newDay);
+    });
+
+    if (weekChanged) {
+      unawaited(_loadWeekView());
+    } else {
+      final generation = ++_viewGeneration;
+      unawaited(_loadSelectedDay(generation: generation));
+    }
+  }
+
+  /// Мгновенно показывает то, что уже есть в памяти, не дожидаясь сети.
+  void _applyImmediateDay(DateTime day) {
+    final key = keyOf(day);
+    final cached = _dayLessons[key];
+
+    lessons = cached ?? const <Lesson>[];
+    filteredLessons = _filteredDayLessons[key] ?? const <Lesson>[];
+
+    if (cached != null) {
+      loading = false;
+      loadingDays.remove(key);
+    } else {
+      loading = true;
+      loadingDays.add(key);
     }
   }
 
   void changeDay(int offset) {
-    final newDate = selectedDate.add(Duration(days: offset));
-    loadDay(newDate);
+    _selectDay(addDays(selectedDate, offset));
   }
 
-  // Замените существующий changeWeek
   void changeWeek(int offset) {
-    final newDate = selectedDate.add(Duration(days: offset * 7));
-    setState(() {
-      selectedDate = newDate;
-    });
-
-    loadDay(selectedDate);
-
-    // Фоновая загрузка без индикаторов
-    _preloadWeekDays(selectedDate, showIndicators: false);
-  }
-
-  Map<String, int> filteredLessonsCountByDay = {};
-
-  Future<void> _preloadWeekDays(DateTime date, {bool showIndicators = true}) async {
-    final ws = DateTime(date.year, date.month, date.day - (date.weekday - 1));
-
-    for (int i = 0; i < 7; i++) {
-      final day = ws.add(Duration(days: i));
-      final dayKey = day.toIso8601String().substring(0, 10);
-
-      if (loadedDays.contains(dayKey) || loadingDays.contains(dayKey)) {
-        continue;
-      }
-
-      if (showIndicators) {
-        loadingDays.add(dayKey);
-      }
-
-      try {
-        final data = await widget.repo.getDay(
-          id: groupId,
-          date: day,
-          refresh: false,
-          type: widget.scheduleType,
-        );
-
-        if (!mounted) return;
-
-        // Фильтруем с учетом блеклиста
-        final filteredData = await _filterLessons(data);
-
-        setState(() {
-          loadedDays.add(dayKey);
-          if (data.isNotEmpty) {
-            lessonsCountByDay[dayKey] = data.length;
-          } else {
-            lessonsCountByDay.remove(dayKey);
-          }
-
-          // Сохраняем отфильтрованный счетчик
-          if (filteredData.isNotEmpty) {
-            filteredLessonsCountByDay[dayKey] = filteredData.length;
-          } else {
-            filteredLessonsCountByDay.remove(dayKey);
-          }
-        });
-      } catch (e) {
-        debugPrint("Background load $dayKey failed: $e");
-      } finally {
-        if (showIndicators) {
-          loadingDays.remove(dayKey);
-        }
-      }
-    }
+    _selectDay(addDays(selectedDate, offset * 7));
   }
 
   Future<void> pickDate() async {
@@ -252,11 +440,60 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
       firstDate: DateTime(2020),
       lastDate: DateTime(2035),
     );
+
     if (date != null) {
-      setState(() => selectedDate = date);
-      loadDay(date);
+      _selectDay(date);
     }
   }
+
+  // ==================== Фильтрация ====================
+
+  Future<void> _ensureBlacklistCategory() async {
+    if (_blacklistCategory != null) return;
+
+    try {
+      _blacklistCategory = await widget.categoryRepo.getCategoryByTitleAsync(
+        "blacklist",
+      );
+    } catch (e) {
+      debugPrint("Blacklist category load failed: $e");
+    }
+  }
+
+  List<Lesson> _filterLessons(List<Lesson> lessons) {
+    final category = _blacklistCategory;
+
+    if (showBlacklisted || category == null || lessons.isEmpty) {
+      return List<Lesson>.from(lessons);
+    }
+
+    return lessons
+        .where((lesson) => !categoryEngine.matchCategory(lesson.raw, category))
+        .toList();
+  }
+
+  void _toggleBlacklist() {
+    setState(() {
+      showBlacklisted = !showBlacklisted;
+    });
+
+    // Пересчитываем только текущую неделю и выбранный день.
+    final keys = <String>{
+      for (final day in weekDays) keyOf(day),
+      keyOf(selectedDate),
+    };
+
+    final subset = <String, List<Lesson>>{
+      for (final key in keys)
+        if (_dayLessons.containsKey(key)) key: _dayLessons[key]!,
+    };
+
+    if (subset.isNotEmpty) {
+      unawaited(_applyDays(subset));
+    }
+  }
+
+  // ==================== Форматирование ====================
 
   String formatWeekRange(DateTime start) {
     final end = start.add(const Duration(days: 6));
@@ -265,7 +502,7 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
       const names = [
         '', // индекс 0
         'янв', 'фев', 'мар', 'апр', 'май', 'июн',
-        'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'
+        'июл', 'авг', 'сен', 'окт', 'ноя', 'дек',
       ];
       return names[month];
     }
@@ -305,264 +542,225 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
     return "${lessonTimes.length - 1}*"; // после последней пары
   }
 
-  Future<bool> checkLessonBlacklisted(Lesson l) async {
-    bool result = categoryEngine.matchCategory(l.raw, (await widget.categoryRepo.getCategoryByTitleAsync("blacklist"))!);
-    // debugPrint("${l.title} blacklisted: ${result}");
-    return result;
-  }
-
-  List<Lesson> filteredLessons = [];
-
-  Future<void> updateFilteredLessons() async {
-    filteredLessons = await _filterLessons(lessons);
-
-    // Обновляем счетчик для текущего дня
-    final dayKey = selectedDate.toIso8601String().substring(0, 10);
-    if (filteredLessons.isNotEmpty) {
-      filteredLessonsCountByDay[dayKey] = filteredLessons.length;
-    } else {
-      filteredLessonsCountByDay.remove(dayKey);
-    }
-
-    setState(() {});
-  }
-
-  Future<List<Lesson>> _filterLessons(List<Lesson> lessons) async {
-    if (showBlacklisted) {
-      return List.from(lessons);
-    }
-
-    final results = await Future.wait(
-      lessons.map((l) async => (await checkLessonBlacklisted(l)) ? null : l),
-    );
-    return results.whereType<Lesson>().toList();
-  }
-
-  void _toggleBlacklist() {
-    setState(() {
-      showBlacklisted = !showBlacklisted;
-    });
-    updateFilteredLessons();
-
-    // Обновляем счетчики для всех загруженных дней
-    _updateAllFilteredCounts();
-  }
-
-  Future<void> _updateAllFilteredCounts() async {
-    for (final dayKey in loadedDays.toList()) {
-      final date = DateTime.parse(dayKey);
-      try {
-        final data = await widget.repo.getDay(
-          id: groupId,
-          date: date,
-          refresh: false,
-          type: widget.scheduleType,
-        );
-
-        final filtered = await _filterLessons(data);
-
-        if (mounted) {
-          setState(() {
-            if (filtered.isNotEmpty) {
-              filteredLessonsCountByDay[dayKey] = filtered.length;
-            } else {
-              filteredLessonsCountByDay.remove(dayKey);
-            }
-          });
-        }
-      } catch (e) {
-        // игнорируем ошибки при обновлении счетчиков
-      }
-    }
-  }
+  // ==================== UI ====================
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: widget.showAppBar ? AppBar(
-        title: Text(widget.title ?? "Расписание"),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: "Обновить неделю",
-            onPressed: loading ? null : refreshWeek,
-          ),
-          IconButton(
-            icon: const Icon(Icons.calendar_month),
-            onPressed: pickDate,
-          ),
-        ],
-      ) : null,
+      appBar: widget.showAppBar
+          ? AppBar(
+              title: Text(widget.title ?? "Расписание"),
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.refresh),
+                  tooltip: "Обновить неделю",
+                  onPressed: loading ? null : refreshWeek,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.calendar_month),
+                  onPressed: pickDate,
+                ),
+              ],
+            )
+          : null,
 
-      // Оборачиваем ВЕСЬ body в GestureDetector для свайпов
-      body: GestureDetector(
-        onHorizontalDragEnd: (details) {
-          if (details.primaryVelocity == null) return;
+      // Оборачиваем body в Stack, чтобы индикатор загрузки не сдвигал layout.
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              onHorizontalDragEnd: (details) {
+                if (details.primaryVelocity == null) return;
 
-          if (details.primaryVelocity! > 100) {
-            // Свайп вправо - предыдущий день
-            changeDay(-1);
-          } else if (details.primaryVelocity! < -100) {
-            // Свайп влево - следующий день
-            changeDay(1);
-          }
-        },
-        child: Column(
-          children: [
-            // ===== WEEK HEADER =====
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                if (details.primaryVelocity! > 100) {
+                  // Свайп вправо - предыдущий день
+                  changeDay(-1);
+                } else if (details.primaryVelocity! < -100) {
+                  // Свайп влево - следующий день
+                  changeDay(1);
+                }
+              },
+              child: Column(
                 children: [
-                  IconButton(
-                    icon: const Icon(Icons.chevron_left),
-                    onPressed: () => changeWeek(-1),
+                  // ===== WEEK HEADER =====
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.chevron_left),
+                          onPressed: () => changeWeek(-1),
+                        ),
+                        Text(
+                          formatWeekRange(weekStart),
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.chevron_right),
+                          onPressed: () => changeWeek(1),
+                        ),
+                      ],
+                    ),
                   ),
-                  Text(
-                    formatWeekRange(weekStart),
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.chevron_right),
-                    onPressed: () => changeWeek(1),
+
+                  const SizedBox(height: 6),
+
+                  // ===== DAYS STRIP =====
+                  buildWeekStrip(),
+
+                  const SizedBox(height: 10),
+
+                  // ===== ERROR =====
+                  if (error != null)
+                    Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Text(
+                        "Ошибка: $error",
+                        style: const TextStyle(color: Colors.red),
+                      ),
+                    ),
+
+                  // ===== LESSONS LIST =====
+                  Expanded(
+                    child: filteredLessons.isEmpty
+                        ? const Center(child: Text("Нет занятий"))
+                        : ListView.builder(
+                            padding: const EdgeInsets.all(12),
+                            itemCount: filteredLessons.length,
+                            itemBuilder: (context, i) {
+                              final l = filteredLessons[i];
+                              return GestureDetector(
+                                onTap: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => LessonDetailPage(
+                                        lesson: l,
+                                        categoryRepo: widget.categoryRepo,
+                                        fieldDefs: fieldDefs,
+                                      ),
+                                    ),
+                                  );
+                                },
+                                child: Container(
+                                  margin: const EdgeInsets.only(bottom: 10),
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(14),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: Colors.black.withOpacity(0.05),
+                                        blurRadius: 12,
+                                        offset: const Offset(0, 6),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      SizedBox(
+                                        width: 30,
+                                        child: Center(
+                                          child: Text(
+                                            getLessonNumber(l.beginTime),
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 14,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              children: [
+                                                Container(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 6,
+                                                        vertical: 2,
+                                                      ),
+                                                  decoration: BoxDecoration(
+                                                    color: l.lessonType.color,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          6,
+                                                        ),
+                                                  ),
+                                                  child: Text(
+                                                    l.lessonType.displayName,
+                                                    style: const TextStyle(
+                                                      color: Color(0xFFFFFFFF),
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 6),
+                                                Text(
+                                                  "${l.beginTime.hour.toString().padLeft(2, '0')}:${l.beginTime.minute.toString().padLeft(2, '0')} - "
+                                                  "${l.endTime.hour.toString().padLeft(2, '0')}:${l.endTime.minute.toString().padLeft(2, '0')}",
+                                                  style: const TextStyle(
+                                                    fontWeight: FontWeight.bold,
+                                                    color: Color(0xFF1565C0),
+                                                    fontSize: 13,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              l.title,
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 15,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              "Ауд. ${l.room}",
+                                              style: TextStyle(
+                                                color: Colors.grey.shade600,
+                                                fontSize: 13,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
                   ),
                 ],
               ),
             ),
+          ),
 
-            const SizedBox(height: 6),
-
-            // ===== DAYS STRIP =====
-            buildWeekStrip(),
-
-            const SizedBox(height: 10),
-
-            // ===== STATUS BAR =====
-            if (loading)
-              const Padding(
-                padding: EdgeInsets.all(8),
-                child: LinearProgressIndicator(),
-              ),
-
-            if (error != null)
-              Padding(
-                padding: const EdgeInsets.all(8),
-                child: Text(
-                  "Ошибка: $error",
-                  style: const TextStyle(color: Colors.red),
+          // Тонкий индикатор поверх контента: ничего не сдвигает.
+          if (loading)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
+                child: SizedBox(
+                  height: 2,
+                  child: LinearProgressIndicator(minHeight: 2),
                 ),
               ),
-
-            // ===== LESSONS LIST =====
-            Expanded(
-              child: filteredLessons.isEmpty
-                  ? const Center(child: Text("Нет занятий"))
-                  : ListView.builder(
-                padding: const EdgeInsets.all(12),
-                itemCount: filteredLessons.length,
-                itemBuilder: (context, i) {
-                  final l = filteredLessons[i];
-                  return GestureDetector(
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => LessonDetailPage(
-                            lesson: l,
-                            categoryRepo: widget.categoryRepo,
-                            fieldDefs: fieldDefs,
-                          ),
-                        ),
-                      );
-                    },
-                    child: Container(
-                      margin: const EdgeInsets.only(bottom: 10),
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(14),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withOpacity(0.05),
-                            blurRadius: 12,
-                            offset: const Offset(0, 6),
-                          ),
-                        ],
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          SizedBox(
-                            width: 30,
-                            child: Center(
-                              child: Text(
-                                getLessonNumber(l.beginTime),
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.bold, fontSize: 14),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: l.lessonType.color,
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      child: Text(
-                                        l.lessonType.displayName,
-                                        style: const TextStyle(
-                                          color: Color(0xFFFFFFFF),
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      "${l.beginTime.hour.toString().padLeft(2, '0')}:${l.beginTime.minute.toString().padLeft(2, '0')} - "
-                                          "${l.endTime.hour.toString().padLeft(2, '0')}:${l.endTime.minute.toString().padLeft(2, '0')}",
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        color: Color(0xFF1565C0),
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  l.title,
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold, fontSize: 15),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  "Ауд. ${l.room}",
-                                  style: TextStyle(
-                                    color: Colors.grey.shade600,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
             ),
-          ],
-        ),
+        ],
       ),
 
       floatingActionButton: Column(
@@ -619,52 +817,44 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
               children: List.generate(7, (index) {
                 final date = weekDays[index];
                 final active = isSameDay(date, selectedDate);
-                final dayKey = date.toIso8601String().substring(0, 10);
-                final isLoading = loadingDays.contains(dayKey);
-                final isLoaded = loadedDays.contains(dayKey);
-                final count = lessonsCountByDay[dayKey];
+                final dayKey = keyOf(date);
 
                 return Expanded(
                   child: GestureDetector(
-                    onTap: () {
-                      setState(() => selectedDate = date);
-                      loadDay(date);
-                    },
+                    onTap: () => _selectDay(date),
                     child: Container(
                       margin: const EdgeInsets.symmetric(horizontal: 3),
-                      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 6,
+                        horizontal: 2,
+                      ),
                       decoration: BoxDecoration(
-                        color: active
-                            ? Colors.blue.shade100
-                            : Colors.white,
+                        color: active ? Colors.blue.shade100 : Colors.white,
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: active
-                              ? Colors.blue
-                              : Colors.grey.shade300,
+                          color: active ? Colors.blue : Colors.grey.shade300,
                         ),
                       ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"][index],
-                              style: const TextStyle(fontSize: 12),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"][index],
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          Text(
+                            "${date.day}",
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          SizedBox(
+                            height: 8, // фиксированная высота
+                            child: _buildDotIndicator(
+                              dayKey: dayKey,
+                              active: active,
                             ),
-                            Text(
-                              "${date.day}",
-                              style: const TextStyle(fontWeight: FontWeight.bold),
-                            ),
-
-                            SizedBox(
-                              height: 8, // фиксированная высота
-                              child: _buildDotIndicator(
-                                dayKey: date.toIso8601String().substring(0, 10),
-                                active: active,
-                              ),
-                            ),
-                          ],
-                        )
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 );
@@ -676,14 +866,11 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
     );
   }
 
-  Widget _buildDotIndicator({
-    required String dayKey,
-    required bool active,
-  }) {
+  Widget _buildDotIndicator({required String dayKey, required bool active}) {
     final isLoading = loadingDays.contains(dayKey);
     final isLoaded = loadedDays.contains(dayKey);
 
-    // Используем отфильтрованный счетчик если не показываем блеклист
+    // Используем отфильтрованный счётчик, если не показываем блэклист.
     final count = showBlacklisted
         ? lessonsCountByDay[dayKey]
         : filteredLessonsCountByDay[dayKey];
@@ -715,18 +902,42 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
 
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
-      children: List.generate(dots, (i) => Container(
-        width: 4,
-        height: 4,
-        margin: const EdgeInsets.symmetric(horizontal: 1),
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: active ? Colors.blue : Colors.grey.shade500,
+      children: List.generate(
+        dots,
+        (i) => Container(
+          width: 4,
+          height: 4,
+          margin: const EdgeInsets.symmetric(horizontal: 1),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: active ? Colors.blue : Colors.grey.shade500,
+          ),
         ),
-      )),
+      ),
     );
   }
 }
 
+DateTime dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
+
+DateTime addDays(DateTime d, int days) =>
+    DateTime(d.year, d.month, d.day + days);
+
+DateTime weekStartOf(DateTime d) {
+  final day = dateOnly(d);
+  return addDays(day, -(day.weekday - 1));
+}
+
+String keyOf(DateTime d) {
+  final day = dateOnly(d);
+  final year = day.year.toString().padLeft(4, '0');
+  final month = day.month.toString().padLeft(2, '0');
+  final date = day.day.toString().padLeft(2, '0');
+  return '$year-$month-$date';
+}
+
 bool isSameDay(DateTime a, DateTime b) =>
     a.year == b.year && a.month == b.month && a.day == b.day;
+
+bool isSameWeek(DateTime a, DateTime b) =>
+    isSameDay(weekStartOf(a), weekStartOf(b));
