@@ -20,7 +20,7 @@ class _MainScreenState extends State<MainScreen> {
   final CategoryRepository categoryRepo = CategoryRepository();
   final SettingsStorage settingsStorage = SettingsStorage();
 
-  String currentGroupId = "154481";
+  String currentGroupId = "162417";
   String currentGroupName = "ИД23-2";
   bool isInitialized = false;
 
