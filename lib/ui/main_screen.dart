@@ -21,7 +21,7 @@ class _MainScreenState extends State<MainScreen> {
   final SettingsStorage settingsStorage = SettingsStorage();
 
   String currentGroupId = "154481";
-  String currentGroupName = "";
+  String currentGroupName = "ИД23-2";
   bool isInitialized = false;
 
   @override
@@ -74,9 +74,9 @@ class _MainScreenState extends State<MainScreen> {
             repo: repo,
             categoryRepo: categoryRepo,
             groupId: currentGroupId,
-            title: currentGroupName.isNotEmpty
-                ? currentGroupName
-                : "Группа $currentGroupId",
+            title: "Скрыто" //currentGroupName.isNotEmpty
+                //? currentGroupName
+                //: "Группа $currentGroupId",
           ),
           CategoriesPage(categoryRepo: categoryRepo),
           SettingsPage(

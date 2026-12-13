@@ -56,9 +56,10 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
   @override
   void initState() {
     super.initState();
+    cacheManager = SmartCacheManager(repo: widget.repo);
+
     loadDay(selectedDate);
 
-    // Фоновая загрузка всей недели без спиннеров
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _preloadWeekDays(selectedDate, showIndicators: false);
     });
@@ -124,6 +125,13 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
     });
 
     try {
+      await cacheManager.preloadIfNeeded(
+        id: groupId,
+        center: day,
+        halfRange: 3,
+        type: widget.scheduleType,
+      );
+
       final data = await widget.repo.getDay(
         id: groupId,
         date: day,
@@ -134,9 +142,11 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
       if (!mounted) return;
 
       final dayKey = day.toIso8601String().substring(0, 10);
+      final filteredData = await _filterLessons(data);
 
       setState(() {
         lessons = data;
+        filteredLessons = filteredData;
         selectedDate = day;
         loadedDays.add(dayKey);
 
@@ -145,9 +155,13 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
         } else {
           lessonsCountByDay.remove(dayKey);
         }
-      });
 
-      await updateFilteredLessons();
+        if (filteredData.isNotEmpty) {
+          filteredLessonsCountByDay[dayKey] = filteredData.length;
+        } else {
+          filteredLessonsCountByDay.remove(dayKey);
+        }
+      });
 
     } catch (e) {
       if (!mounted) return;
@@ -176,6 +190,8 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
     _preloadWeekDays(selectedDate, showIndicators: false);
   }
 
+  Map<String, int> filteredLessonsCountByDay = {};
+
   Future<void> _preloadWeekDays(DateTime date, {bool showIndicators = true}) async {
     final ws = DateTime(date.year, date.month, date.day - (date.weekday - 1));
 
@@ -183,12 +199,10 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
       final day = ws.add(Duration(days: i));
       final dayKey = day.toIso8601String().substring(0, 10);
 
-      // Пропускаем уже загруженные и загружающиеся
       if (loadedDays.contains(dayKey) || loadingDays.contains(dayKey)) {
         continue;
       }
 
-      // Если не показываем индикаторы - не добавляем в loadingDays
       if (showIndicators) {
         loadingDays.add(dayKey);
       }
@@ -203,6 +217,9 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
 
         if (!mounted) return;
 
+        // Фильтруем с учетом блеклиста
+        final filteredData = await _filterLessons(data);
+
         setState(() {
           loadedDays.add(dayKey);
           if (data.isNotEmpty) {
@@ -210,10 +227,16 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
           } else {
             lessonsCountByDay.remove(dayKey);
           }
+
+          // Сохраняем отфильтрованный счетчик
+          if (filteredData.isNotEmpty) {
+            filteredLessonsCountByDay[dayKey] = filteredData.length;
+          } else {
+            filteredLessonsCountByDay.remove(dayKey);
+          }
         });
       } catch (e) {
-        // Тихо игнорируем ошибки фоновой загрузки
-        debugPrint("Фоновая загрузка $dayKey не удалась: $e");
+        debugPrint("Background load $dayKey failed: $e");
       } finally {
         if (showIndicators) {
           loadingDays.remove(dayKey);
@@ -291,18 +314,68 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
   List<Lesson> filteredLessons = [];
 
   Future<void> updateFilteredLessons() async {
-    if (showBlacklisted) {
-      filteredLessons = List.from(lessons);
+    filteredLessons = await _filterLessons(lessons);
+
+    // Обновляем счетчик для текущего дня
+    final dayKey = selectedDate.toIso8601String().substring(0, 10);
+    if (filteredLessons.isNotEmpty) {
+      filteredLessonsCountByDay[dayKey] = filteredLessons.length;
     } else {
-      final results = await Future.wait(
-        lessons.map((l) async => (await checkLessonBlacklisted(l)) ? null : l),
-      );
-      filteredLessons = results.whereType<Lesson>().toList();
+      filteredLessonsCountByDay.remove(dayKey);
     }
+
     setState(() {});
   }
 
-  // schedule_page.dart - метод build
+  Future<List<Lesson>> _filterLessons(List<Lesson> lessons) async {
+    if (showBlacklisted) {
+      return List.from(lessons);
+    }
+
+    final results = await Future.wait(
+      lessons.map((l) async => (await checkLessonBlacklisted(l)) ? null : l),
+    );
+    return results.whereType<Lesson>().toList();
+  }
+
+  void _toggleBlacklist() {
+    setState(() {
+      showBlacklisted = !showBlacklisted;
+    });
+    updateFilteredLessons();
+
+    // Обновляем счетчики для всех загруженных дней
+    _updateAllFilteredCounts();
+  }
+
+  Future<void> _updateAllFilteredCounts() async {
+    for (final dayKey in loadedDays.toList()) {
+      final date = DateTime.parse(dayKey);
+      try {
+        final data = await widget.repo.getDay(
+          id: groupId,
+          date: date,
+          refresh: false,
+          type: widget.scheduleType,
+        );
+
+        final filtered = await _filterLessons(data);
+
+        if (mounted) {
+          setState(() {
+            if (filtered.isNotEmpty) {
+              filteredLessonsCountByDay[dayKey] = filtered.length;
+            } else {
+              filteredLessonsCountByDay.remove(dayKey);
+            }
+          });
+        }
+      } catch (e) {
+        // игнорируем ошибки при обновлении счетчиков
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -499,12 +572,7 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
           if (fabOpen) ...[
             FloatingActionButton.small(
               heroTag: "fabBlacklist",
-              onPressed: () {
-                setState(() {
-                  showBlacklisted = !showBlacklisted;
-                });
-                updateFilteredLessons();
-              },
+              onPressed: _toggleBlacklist,
               child: Icon(
                 showBlacklisted ? Icons.visibility : Icons.visibility_off,
               ),
@@ -612,11 +680,14 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
     required String dayKey,
     required bool active,
   }) {
-    final count = lessonsCountByDay[dayKey];
     final isLoading = loadingDays.contains(dayKey);
     final isLoaded = loadedDays.contains(dayKey);
 
-    // Загружается (только если явно в loadingDays)
+    // Используем отфильтрованный счетчик если не показываем блеклист
+    final count = showBlacklisted
+        ? lessonsCountByDay[dayKey]
+        : filteredLessonsCountByDay[dayKey];
+
     if (isLoading) {
       return Center(
         child: SizedBox(
@@ -632,17 +703,14 @@ class _SchedulePageContentState extends State<SchedulePageContent> {
       );
     }
 
-    // Ещё не загружался
     if (!isLoaded) {
       return const SizedBox.shrink();
     }
 
-    // Нет занятий
     if (count == null || count == 0) {
       return const SizedBox.shrink();
     }
 
-    // Есть занятия - показываем точки
     final dots = count > 3 ? 3 : count;
 
     return Row(
