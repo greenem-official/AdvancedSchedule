@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:flutter7/api/api_client.dart';
-import 'package:flutter7/data/blacklist/category_repository.dart';
-import 'package:flutter7/data/repository.dart';
-import 'package:flutter7/data/schedule_scope.dart';
-import 'package:flutter7/ui/categories_page.dart';
-import 'package:flutter7/ui/schedule_page.dart';
+import 'package:advanced_schedule/api/api_client.dart';
+import 'package:advanced_schedule/data/blacklist/category_repository.dart';
+import 'package:advanced_schedule/data/repository.dart';
+import 'package:advanced_schedule/data/schedule_scope.dart';
+import 'package:advanced_schedule/ui/categories_page.dart';
+import 'package:advanced_schedule/ui/schedule_page.dart';
 
 class TeacherSearchPage extends StatefulWidget {
   const TeacherSearchPage({super.key});

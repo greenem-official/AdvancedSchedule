@@ -1,9 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
-import 'package:flutter7/data/blacklist/categories.dart';
-import 'package:flutter7/data/blacklist/category_storage.dart';
-import 'package:flutter7/data/blacklist/category_transfer.dart';
+import 'package:advanced_schedule/data/blacklist/categories.dart';
+import 'package:advanced_schedule/data/blacklist/category_storage.dart';
+import 'package:advanced_schedule/data/blacklist/category_transfer.dart';
 import 'package:uuid/uuid.dart';
 
 class CategoryRepository {

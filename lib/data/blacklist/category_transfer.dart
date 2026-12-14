@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter7/data/blacklist/categories.dart';
+import 'package:advanced_schedule/data/blacklist/categories.dart';
 
 /// Формат файла экспорта. Версию поднимаем, если меняется структура.
 const String categoryTransferFormat = 'advanced_schedule_categories';

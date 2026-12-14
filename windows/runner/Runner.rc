@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "org.daylight" "\0"
-            VALUE "FileDescription", "flutter7" "\0"
+            VALUE "FileDescription", "Advanced Schedule" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "flutter7" "\0"
+            VALUE "InternalName", "AdvancedSchedule" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2025 org.daylight. All rights reserved." "\0"
-            VALUE "OriginalFilename", "flutter7.exe" "\0"
-            VALUE "ProductName", "flutter7" "\0"
+            VALUE "OriginalFilename", "AdvancedSchedule.exe" "\0"
+            VALUE "ProductName", "Advanced Schedule" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

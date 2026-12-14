@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:flutter7/data/repository.dart';
-import 'package:flutter7/data/blacklist/category_repository.dart';
+import 'package:advanced_schedule/data/repository.dart';
+import 'package:advanced_schedule/data/blacklist/category_repository.dart';
 
 /// Виджет-обёртка для создания независимого экземпляра расписания
 class ScheduleScope extends StatefulWidget {

@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter7/ui/main_screen.dart';
+import 'package:advanced_schedule/ui/main_screen.dart';
 
 void main() {
   runApp(const App());
@@ -12,7 +12,7 @@ class App extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'Schedule App',
+      title: 'Advanced Schedule',
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),

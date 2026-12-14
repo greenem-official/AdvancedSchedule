@@ -1,11 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter7/api/api_client.dart';
-import 'package:flutter7/data/cache_policy.dart';
-import 'package:flutter7/data/file_cache.dart';
-import 'package:flutter7/models/cache.dart';
-import 'package:flutter7/models/lesson.dart';
+import 'package:advanced_schedule/api/api_client.dart';
+import 'package:advanced_schedule/data/cache_policy.dart';
+import 'package:advanced_schedule/data/file_cache.dart';
+import 'package:advanced_schedule/models/cache.dart';
+import 'package:advanced_schedule/models/lesson.dart';
 
 /// Снимок одного дня: данные + когда они были получены.
 class DaySnapshot {

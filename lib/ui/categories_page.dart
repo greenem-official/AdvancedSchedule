@@ -4,10 +4,10 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter7/data/blacklist/categories.dart';
-import 'package:flutter7/data/blacklist/category_repository.dart';
-import 'package:flutter7/data/blacklist/category_transfer.dart';
-import 'package:flutter7/data/constants.dart';
+import 'package:advanced_schedule/data/blacklist/categories.dart';
+import 'package:advanced_schedule/data/blacklist/category_repository.dart';
+import 'package:advanced_schedule/data/blacklist/category_transfer.dart';
+import 'package:advanced_schedule/data/constants.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 

@@ -1,6 +1,6 @@
-import 'package:flutter7/data/blacklist/categories.dart';
-import 'package:flutter7/data/blacklist/json_path.dart';
-import 'package:flutter7/data/constants.dart';
+import 'package:advanced_schedule/data/blacklist/categories.dart';
+import 'package:advanced_schedule/data/blacklist/json_path.dart';
+import 'package:advanced_schedule/data/constants.dart';
 
 class CategoryEngine {
   bool match(Map<String, dynamic> raw, CategoryRule rule) {

@@ -1,5 +1,5 @@
-import 'package:flutter7/api/api_client.dart';
-import 'package:flutter7/data/repository.dart';
+import 'package:advanced_schedule/api/api_client.dart';
+import 'package:advanced_schedule/data/repository.dart';
 
 /// Тонкая обёртка над репозиторием. Вся логика кеша и предзагрузки
 /// теперь живёт в [ScheduleRepository].

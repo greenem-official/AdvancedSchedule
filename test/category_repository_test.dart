@@ -1,10 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter7/data/blacklist/categories.dart';
-import 'package:flutter7/data/blacklist/category_repository.dart';
-import 'package:flutter7/data/blacklist/category_storage.dart';
-import 'package:flutter7/data/blacklist/category_transfer.dart';
+import 'package:advanced_schedule/data/blacklist/categories.dart';
+import 'package:advanced_schedule/data/blacklist/category_repository.dart';
+import 'package:advanced_schedule/data/blacklist/category_storage.dart';
+import 'package:advanced_schedule/data/blacklist/category_transfer.dart';
 
 class _MemoryCategoryStorage extends CategoryStorage {
   List<Category> data = [];

@@ -1,4 +1,4 @@
-import 'package:flutter7/models/lesson.dart';
+import 'package:advanced_schedule/models/lesson.dart';
 
 class ScheduleCache {
   final DateTime lastUpdated;

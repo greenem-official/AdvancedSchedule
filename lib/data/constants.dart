@@ -1,8 +1,8 @@
 import 'dart:ffi';
 import 'dart:ui';
 
-import 'package:flutter7/data/blacklist/categories.dart';
-import 'package:flutter7/models/lesson.dart';
+import 'package:advanced_schedule/data/blacklist/categories.dart';
+import 'package:advanced_schedule/models/lesson.dart';
 
 const List<FieldDef> fieldDefs = [
   FieldDef(

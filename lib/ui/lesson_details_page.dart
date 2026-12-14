@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:flutter7/data/blacklist/category_engine.dart';
-import 'package:flutter7/data/blacklist/category_repository.dart';
-import 'package:flutter7/data/blacklist/categories.dart';
-import 'package:flutter7/data/blacklist/json_path.dart';
+import 'package:advanced_schedule/data/blacklist/category_engine.dart';
+import 'package:advanced_schedule/data/blacklist/category_repository.dart';
+import 'package:advanced_schedule/data/blacklist/categories.dart';
+import 'package:advanced_schedule/data/blacklist/json_path.dart';
 import '../models/lesson.dart';
 
 class LessonDetailPage extends StatefulWidget {

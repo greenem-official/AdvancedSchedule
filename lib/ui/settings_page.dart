@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:flutter7/api/api_client.dart';
-import 'package:flutter7/ui/group_search_page.dart';
-import 'package:flutter7/ui/teacher_search_page.dart';
+import 'package:advanced_schedule/api/api_client.dart';
+import 'package:advanced_schedule/ui/group_search_page.dart';
+import 'package:advanced_schedule/ui/teacher_search_page.dart';
 
 class SettingsPage extends StatefulWidget {
   final String groupId;

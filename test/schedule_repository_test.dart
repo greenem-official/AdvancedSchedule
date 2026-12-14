@@ -1,9 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter7/api/api_client.dart';
-import 'package:flutter7/data/repository.dart';
-import 'package:flutter7/data/file_cache.dart';
-import 'package:flutter7/models/cache.dart';
-import 'package:flutter7/models/lesson.dart';
+import 'package:advanced_schedule/api/api_client.dart';
+import 'package:advanced_schedule/data/repository.dart';
+import 'package:advanced_schedule/data/file_cache.dart';
+import 'package:advanced_schedule/models/cache.dart';
+import 'package:advanced_schedule/models/lesson.dart';
 
 class FakeApi extends ScheduleApi {
   int calls = 0;

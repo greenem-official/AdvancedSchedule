@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter7/data/blacklist/categories.dart';
-import 'package:flutter7/data/blacklist/category_repository.dart';
-import 'package:flutter7/ui/categories_page.dart';
+import 'package:advanced_schedule/data/blacklist/categories.dart';
+import 'package:advanced_schedule/data/blacklist/category_repository.dart';
+import 'package:advanced_schedule/ui/categories_page.dart';
 
 class _FakeCategoryRepository extends CategoryRepository {
   _FakeCategoryRepository(this.data);

@@ -3,7 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/cupertino.dart';
-import 'package:flutter7/models/cache.dart';
+import 'package:advanced_schedule/models/cache.dart';
 import 'package:path_provider/path_provider.dart';
 
 class ScheduleStorage {

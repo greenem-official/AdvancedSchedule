@@ -1,7 +1,7 @@
 import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
-import 'package:flutter7/data/constants.dart';
+import 'package:advanced_schedule/data/constants.dart';
 
 class LessonType {
   final String internalName;

@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter7/api/api_client.dart';
+import 'package:advanced_schedule/api/api_client.dart';
 
 class GroupSearchPage extends StatefulWidget {
   const GroupSearchPage({super.key});

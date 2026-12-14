@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:flutter7/data/blacklist/category_repository.dart';
-import 'package:flutter7/data/repository.dart';
-import 'package:flutter7/data/settings_storage.dart';
-import 'package:flutter7/ui/categories_page.dart';
-import 'package:flutter7/ui/schedule_page.dart';
-import 'package:flutter7/ui/settings_page.dart';
+import 'package:advanced_schedule/data/blacklist/category_repository.dart';
+import 'package:advanced_schedule/data/repository.dart';
+import 'package:advanced_schedule/data/settings_storage.dart';
+import 'package:advanced_schedule/ui/categories_page.dart';
+import 'package:advanced_schedule/ui/schedule_page.dart';
+import 'package:advanced_schedule/ui/settings_page.dart';
 
 class MainScreen extends StatefulWidget {
   const MainScreen({super.key});

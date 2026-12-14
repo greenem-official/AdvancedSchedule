@@ -1,13 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter7/api/api_client.dart';
-import 'package:flutter7/data/blacklist/categories.dart';
-import 'package:flutter7/data/blacklist/category_engine.dart';
-import 'package:flutter7/data/blacklist/category_repository.dart';
-import 'package:flutter7/data/constants.dart';
-import 'package:flutter7/data/repository.dart';
-import 'package:flutter7/ui/lesson_details_page.dart';
+import 'package:advanced_schedule/api/api_client.dart';
+import 'package:advanced_schedule/data/blacklist/categories.dart';
+import 'package:advanced_schedule/data/blacklist/category_engine.dart';
+import 'package:advanced_schedule/data/blacklist/category_repository.dart';
+import 'package:advanced_schedule/data/constants.dart';
+import 'package:advanced_schedule/data/repository.dart';
+import 'package:advanced_schedule/ui/lesson_details_page.dart';
 import '../models/lesson.dart';
 
 class SchedulePageContent extends StatefulWidget {

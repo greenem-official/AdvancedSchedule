@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter7/data/blacklist/categories.dart';
+import 'package:advanced_schedule/data/blacklist/categories.dart';
 import 'package:path_provider/path_provider.dart';
 
 class CategoryStorage {

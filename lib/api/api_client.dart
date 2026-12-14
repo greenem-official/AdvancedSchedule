@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/cupertino.dart';
-import 'package:flutter7/models/lesson.dart';
+import 'package:advanced_schedule/models/lesson.dart';
 import 'package:http/http.dart' as http;
 
 enum ScheduleType {
