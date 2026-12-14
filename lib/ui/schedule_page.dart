@@ -67,11 +67,14 @@ class _SchedulePageContentState extends State<SchedulePageContent>
   final Map<String, DateTime> _dayFetchedAt = {};
 
   Category? _blacklistCategory;
+  List<Category> _allCategories = const <Category>[];
+  bool _categoriesLoaded = false;
 
   bool showBlacklisted = false;
   bool fabOpen = false;
 
   StreamSubscription<ScheduleUpdate>? _updatesSub;
+  StreamSubscription<void>? _categorySub;
   Timer? _refreshTimer;
   bool _isResumed = true;
 
@@ -84,6 +87,10 @@ class _SchedulePageContentState extends State<SchedulePageContent>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _updatesSub = widget.repo.updates.listen(_onScheduleUpdate);
+    _categorySub = widget.categoryRepo.changes.listen(
+      (_) => _onCategoriesChanged(),
+    );
+    unawaited(_ensureCategories());
 
     // Если приложение остаётся открытым дольше TTL, обновляем данные сами.
     // Сама проверка дешёвая: сеть дёргается только для реально устаревших дней.
@@ -146,6 +153,7 @@ class _SchedulePageContentState extends State<SchedulePageContent>
     WidgetsBinding.instance.removeObserver(this);
     _refreshTimer?.cancel();
     _updatesSub?.cancel();
+    _categorySub?.cancel();
     super.dispose();
   }
 
@@ -293,7 +301,7 @@ class _SchedulePageContentState extends State<SchedulePageContent>
 
     if (applicableDays.isEmpty) return;
 
-    await _ensureBlacklistCategory();
+    await _ensureCategories();
 
     if (!mounted || id != widget.groupId || type != widget.scheduleType) {
       return;
@@ -448,16 +456,82 @@ class _SchedulePageContentState extends State<SchedulePageContent>
 
   // ==================== Фильтрация ====================
 
-  Future<void> _ensureBlacklistCategory() async {
-    if (_blacklistCategory != null) return;
+  Future<void> _ensureCategories() async {
+    if (_categoriesLoaded) return;
 
     try {
-      _blacklistCategory = await widget.categoryRepo.getCategoryByTitleAsync(
-        "blacklist",
-      );
+      final categories = await widget.categoryRepo.getAllCategories();
+      Category? blacklist;
+
+      for (final category in categories) {
+        if (category.isProtected) {
+          blacklist = category;
+          break;
+        }
+      }
+
+      _allCategories = categories;
+      _blacklistCategory = blacklist;
+      _categoriesLoaded = true;
     } catch (e) {
-      debugPrint("Blacklist category load failed: $e");
+      debugPrint("Categories load failed: $e");
     }
+  }
+
+  void _onCategoriesChanged() {
+    _categoriesLoaded = false;
+    unawaited(_reloadCategories());
+  }
+
+  /// Перечитывает категории и сразу перекрашивает/перефильтровывает уже
+  /// загруженные дни, не дожидаясь перезагрузки расписания.
+  Future<void> _reloadCategories() async {
+    await _ensureCategories();
+    if (!mounted) return;
+
+    final days = Map<String, List<Lesson>>.of(_dayLessons);
+
+    if (days.isEmpty) {
+      setState(() {});
+      return;
+    }
+
+    await _applyDays(days);
+  }
+
+  /// Цвета категорий, к которым относится занятие.
+  ///
+  /// Используются как тонкая полоска слева от карточки, чтобы не спорить
+  /// с цветом типа занятия.
+  List<Color> _categoryColorsFor(Lesson lesson) {
+    final result = <Color>[];
+
+    for (final category in _allCategories) {
+      final value = category.color;
+      if (value == null) continue;
+
+      try {
+        if (!categoryEngine.matchCategory(lesson.raw, category)) continue;
+      } catch (_) {
+        // Битое регулярное выражение в одном правиле не должно ломать список.
+        continue;
+      }
+
+      final color = Color(value);
+      if (!result.contains(color)) result.add(color);
+    }
+
+    return result;
+  }
+
+  /// Сколько пар текущего дня скрыто чёрным списком.
+  int get _hiddenCountForSelectedDay {
+    final key = keyOf(selectedDate);
+    final total = lessonsCountByDay[key] ?? 0;
+    final visible = filteredLessonsCountByDay[key] ?? 0;
+
+    final hidden = total - visible;
+    return hidden > 0 ? hidden : 0;
   }
 
   List<Lesson> _filterLessons(List<Lesson> lessons) {
@@ -546,6 +620,8 @@ class _SchedulePageContentState extends State<SchedulePageContent>
 
   @override
   Widget build(BuildContext context) {
+    final hiddenToday = _hiddenCountForSelectedDay;
+
     return Scaffold(
       appBar: widget.showAppBar
           ? AppBar(
@@ -592,9 +668,61 @@ class _SchedulePageContentState extends State<SchedulePageContent>
                           icon: const Icon(Icons.chevron_left),
                           onPressed: () => changeWeek(-1),
                         ),
-                        Text(
-                          formatWeekRange(weekStart),
-                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        Expanded(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                formatWeekRange(weekStart),
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              SizedBox(
+                                height: 14,
+                                child: hiddenToday == 0
+                                    ? const SizedBox.shrink()
+                                    : Center(
+                                        child: Tooltip(
+                                          message: 'Показать скрытые занятия',
+                                          child: InkWell(
+                                            onTap: _toggleBlacklist,
+                                            borderRadius: BorderRadius.circular(
+                                              8,
+                                            ),
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 6,
+                                                  ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    Icons
+                                                        .visibility_off_outlined,
+                                                    size: 11,
+                                                    color: Colors.grey.shade600,
+                                                  ),
+                                                  const SizedBox(width: 3),
+                                                  Text(
+                                                    'скрыто: $hiddenToday',
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      color:
+                                                          Colors.grey.shade600,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                              ),
+                            ],
+                          ),
                         ),
                         IconButton(
                           icon: const Icon(Icons.chevron_right),
@@ -645,97 +773,143 @@ class _SchedulePageContentState extends State<SchedulePageContent>
                                 },
                                 child: Container(
                                   margin: const EdgeInsets.only(bottom: 10),
-                                  padding: const EdgeInsets.all(12),
                                   decoration: BoxDecoration(
                                     color: Colors.white,
                                     borderRadius: BorderRadius.circular(14),
                                     boxShadow: [
                                       BoxShadow(
-                                        color: Colors.black.withOpacity(0.05),
+                                        color: Colors.black.withValues(
+                                          alpha: 0.05,
+                                        ),
                                         blurRadius: 12,
                                         offset: const Offset(0, 6),
                                       ),
                                     ],
                                   ),
-                                  child: Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      SizedBox(
-                                        width: 30,
-                                        child: Center(
-                                          child: Text(
-                                            getLessonNumber(l.beginTime),
-                                            style: const TextStyle(
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 14,
-                                            ),
-                                          ),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: IntrinsicHeight(
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        _LessonCategoryStripe(
+                                          colors: _categoryColorsFor(l),
                                         ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Row(
+                                        Expanded(
+                                          child: Padding(
+                                            padding: const EdgeInsets.fromLTRB(
+                                              10,
+                                              12,
+                                              12,
+                                              12,
+                                            ),
+                                            child: Row(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
                                               children: [
-                                                Container(
-                                                  padding:
-                                                      const EdgeInsets.symmetric(
-                                                        horizontal: 6,
-                                                        vertical: 2,
+                                                SizedBox(
+                                                  width: 30,
+                                                  child: Center(
+                                                    child: Text(
+                                                      getLessonNumber(
+                                                        l.beginTime,
                                                       ),
-                                                  decoration: BoxDecoration(
-                                                    color: l.lessonType.color,
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                          6,
-                                                        ),
-                                                  ),
-                                                  child: Text(
-                                                    l.lessonType.displayName,
-                                                    style: const TextStyle(
-                                                      color: Color(0xFFFFFFFF),
-                                                      fontSize: 11,
-                                                      fontWeight:
-                                                          FontWeight.w600,
+                                                      style: const TextStyle(
+                                                        fontWeight:
+                                                            FontWeight.bold,
+                                                        fontSize: 14,
+                                                      ),
                                                     ),
                                                   ),
                                                 ),
-                                                const SizedBox(width: 6),
-                                                Text(
-                                                  "${l.beginTime.hour.toString().padLeft(2, '0')}:${l.beginTime.minute.toString().padLeft(2, '0')} - "
-                                                  "${l.endTime.hour.toString().padLeft(2, '0')}:${l.endTime.minute.toString().padLeft(2, '0')}",
-                                                  style: const TextStyle(
-                                                    fontWeight: FontWeight.bold,
-                                                    color: Color(0xFF1565C0),
-                                                    fontSize: 13,
+                                                const SizedBox(width: 8),
+                                                Expanded(
+                                                  child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      Row(
+                                                        children: [
+                                                          Container(
+                                                            padding:
+                                                                const EdgeInsets.symmetric(
+                                                                  horizontal: 6,
+                                                                  vertical: 2,
+                                                                ),
+                                                            decoration:
+                                                                BoxDecoration(
+                                                                  color: l
+                                                                      .lessonType
+                                                                      .color,
+                                                                  borderRadius:
+                                                                      BorderRadius.circular(
+                                                                        6,
+                                                                      ),
+                                                                ),
+                                                            child: Text(
+                                                              l
+                                                                  .lessonType
+                                                                  .displayName,
+                                                              style: const TextStyle(
+                                                                color: Color(
+                                                                  0xFFFFFFFF,
+                                                                ),
+                                                                fontSize: 11,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w600,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                          const SizedBox(
+                                                            width: 6,
+                                                          ),
+                                                          Expanded(
+                                                            child: Text(
+                                                              "${l.beginTime.hour.toString().padLeft(2, '0')}:${l.beginTime.minute.toString().padLeft(2, '0')} - "
+                                                              "${l.endTime.hour.toString().padLeft(2, '0')}:${l.endTime.minute.toString().padLeft(2, '0')}",
+                                                              style: const TextStyle(
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .bold,
+                                                                color: Color(
+                                                                  0xFF1565C0,
+                                                                ),
+                                                                fontSize: 13,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                      const SizedBox(height: 4),
+                                                      Text(
+                                                        l.title,
+                                                        style: const TextStyle(
+                                                          fontWeight:
+                                                              FontWeight.bold,
+                                                          fontSize: 15,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(height: 2),
+                                                      Text(
+                                                        "Ауд. ${l.room}",
+                                                        style: TextStyle(
+                                                          color: Colors
+                                                              .grey
+                                                              .shade600,
+                                                          fontSize: 13,
+                                                        ),
+                                                      ),
+                                                    ],
                                                   ),
                                                 ),
                                               ],
                                             ),
-                                            const SizedBox(height: 4),
-                                            Text(
-                                              l.title,
-                                              style: const TextStyle(
-                                                fontWeight: FontWeight.bold,
-                                                fontSize: 15,
-                                              ),
-                                            ),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              "Ауд. ${l.room}",
-                                              style: TextStyle(
-                                                color: Colors.grey.shade600,
-                                                fontSize: 13,
-                                              ),
-                                            ),
-                                          ],
+                                          ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
                                 ),
                               );
@@ -914,6 +1088,31 @@ class _SchedulePageContentState extends State<SchedulePageContent>
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Тонкая цветная полоска слева от карточки занятия.
+///
+/// Если категорий несколько, полоска делится на равные сегменты. Цвет
+/// остаётся приглушённым фоном и не перебивает цвет типа занятия.
+class _LessonCategoryStripe extends StatelessWidget {
+  final List<Color> colors;
+
+  const _LessonCategoryStripe({required this.colors});
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 4,
+      child: colors.isEmpty
+          ? const ColoredBox(color: Colors.transparent)
+          : Column(
+              children: [
+                for (final color in colors.take(4))
+                  Expanded(child: ColoredBox(color: color)),
+              ],
+            ),
     );
   }
 }

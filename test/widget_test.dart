@@ -1,30 +1,57 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter7/data/blacklist/categories.dart';
+import 'package:flutter7/data/blacklist/category_repository.dart';
+import 'package:flutter7/ui/categories_page.dart';
 
-import 'package:flutter7/main.dart';
+class _FakeCategoryRepository extends CategoryRepository {
+  _FakeCategoryRepository(this.data);
+
+  final List<Category> data;
+
+  @override
+  Future<List<Category>> getAllCategories() async => data;
+
+  @override
+  List<CategoryRule> getRules(String categoryId) {
+    return data.firstWhere((c) => c.id == categoryId).rules;
+  }
+}
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const App());
+  testWidgets('страница категорий показывает названия и число правил', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+    final repo = _FakeCategoryRepository([
+      Category(
+        id: 'sport',
+        title: 'Спорт',
+        color: 0xFF43A047,
+        rules: [
+          CategoryRule(
+            id: 'rule',
+            fieldId: 'discipline',
+            op: CategoryOp.equals,
+            unique: const JsonEntry(path: 'disciplineOid', value: '1'),
+            display: const JsonEntry(path: 'discipline', value: 'Физкультура'),
+            createdAt: DateTime(2026, 1, 1),
+          ),
+        ],
+      ),
+      Category(id: 'music', title: 'Музыка', rules: []),
+    ]);
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+    await tester.pumpWidget(
+      MaterialApp(home: CategoriesPage(categoryRepo: repo)),
+    );
+    await tester.pumpAndSettle();
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    expect(find.text('Категории и правила'), findsOneWidget);
+    expect(find.text('Музыка'), findsOneWidget);
+    expect(find.text('1 правило'), findsOneWidget);
+    expect(find.text('Физкультура'), findsOneWidget);
   });
 }
